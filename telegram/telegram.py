@@ -3,13 +3,50 @@ This is an additional implementation compared to the telebot module.
 This module is designed for quick initialization, authorization and rendering of various buttons/widgets for telegram bots.
 """
 import os
+import re
 import time
+from typing import Callable
+import requests
 import telebot
+from telebot.apihelper import ApiTelegramException
 from messages import Messages
 from logger import log
 from vault import VaultClient
-from .constants import DEFAULT_PARSE_MODE, DEFAULT_TIMEOUT
+from .constants import DEFAULT_PARSE_MODE, DEFAULT_TIMEOUT, REQUEST_ATTEMPTS, REQUEST_RETRY_DELAY
 from .exceptions import VaultInstanceNotSet, BotNameNotSet, InvalidTokenConfiguration, FailedToCreateInstance
+
+
+def hide_token(text: any) -> str:
+    """
+    Mask the bot token. Network errors carry the request URL, and the token is a part of it.
+
+    Args:
+        text (any): The text or the exception to clean up before logging.
+
+    Returns:
+        str: The text without the token.
+    """
+    return re.sub(r'bot\d+:[\w-]+', 'bot***', str(text))
+
+
+def retry_on_network_error(request: Callable) -> any:
+    """
+    Repeat the request if the connection to the Telegram API was lost.
+    Only for requests that are safe to repeat: the lost response could belong to a request that was already applied.
+
+    Args:
+        request (Callable): The request to the Telegram API without arguments.
+
+    Returns:
+        any: The result of the request.
+    """
+    for attempt in range(1, REQUEST_ATTEMPTS):
+        try:
+            return request()
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exception:
+            log.warning('[Bot]: Network error, attempt %s of %s: %s', attempt, REQUEST_ATTEMPTS, hide_token(exception))
+            time.sleep(REQUEST_RETRY_DELAY)
+    return request()
 
 
 class ExceptionHandler(telebot.ExceptionHandler):
@@ -20,13 +57,13 @@ class ExceptionHandler(telebot.ExceptionHandler):
         if 'Error code: 409' in str(exception):
             # Conflict between the more then one bot with the same token
             # Just trying to wait for the first bot to be stopped
-            log.warning('[Bot]: %s. Trying to wait for the first bot to be stopped...', exception)
+            log.warning('[Bot]: %s. Trying to wait for the first bot to be stopped...', hide_token(exception))
             time.sleep(DEFAULT_TIMEOUT)
         if 'Error code: 400' in str(exception):
             # https://github.com/obervinov/telegram-package/issues/43
-            log.error('[Bot]: Bad request to the Telegram API: %s', exception)
+            log.error('[Bot]: Bad request to the Telegram API: %s', hide_token(exception))
         else:
-            log.error('[Bot]: Error: %s', exception)
+            log.error('[Bot]: Error: %s', hide_token(exception))
             raise FailedToCreateInstance("Failed to create the bot instance.") from exception
 
 
@@ -171,6 +208,7 @@ class TelegramBot:
     ) -> telebot.types.Message:
         """
         A method for sending a styled message to the user or editing an existing message.
+        Editing is repeated on network errors, sending a new message is not.
 
         Args:
             chat_id (str): The ID of the chat where the message will be sent.
@@ -203,17 +241,18 @@ class TelegramBot:
             progressbar_string = None
 
         if editable_message_id:
-            response = self.telegram_bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=editable_message_id,
-                text=self.messages.render_template(
-                    template_alias=messages_template['alias'],
-                    progressbar=progressbar_string,
-                    **messages_template.get('kwargs', {})
-                ),
-                reply_markup=reply_markup,
+            text = self.messages.render_template(
+                template_alias=messages_template['alias'],
+                progressbar=progressbar_string,
+                **messages_template.get('kwargs', {})
+            )
+            response = retry_on_network_error(
+                lambda: self.telegram_bot.edit_message_text(
+                    chat_id=chat_id, message_id=editable_message_id, text=text, reply_markup=reply_markup
+                )
             )
         else:
+            # not repeated on network errors: if only the response was lost, the user would get a duplicate
             response = self.telegram_bot.send_message(
                 chat_id=chat_id,
                 text=self.messages.render_template(
@@ -231,16 +270,25 @@ class TelegramBot:
         message_id: int = None
     ) -> None:
         """
-        A method for deleting a message.
+        A method for deleting a message. It is repeated on network errors.
 
         Args:
             chat_id (str): The ID of the chat where the message will be deleted.
             message_id (int): The ID of the message to be deleted.
         """
-        self.telegram_bot.delete_message(
-            chat_id=chat_id,
-            message_id=message_id
-        )
+        attempts = 0
+
+        def request() -> None:
+            nonlocal attempts
+            attempts += 1
+            try:
+                self.telegram_bot.delete_message(chat_id=chat_id, message_id=message_id)
+            except ApiTelegramException as exception:
+                # the previous attempt deleted the message, only its response was lost
+                if attempts == 1 or 'message to delete not found' not in exception.description:
+                    raise
+
+        retry_on_network_error(request)
 
     def launch_bot(self) -> None:
         """

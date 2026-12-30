@@ -3,6 +3,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/) and this project adheres to [Semantic Versioning](http://semver.org/).
 
 
+## v3.0.8 - 2026-12-30
+### What's Changed
+#### 🐛 Bug Fixes
+* `ExceptionHandler`: mask the bot token in the logs. Network errors contain the request URL, and the token is a part of it.
+* `send_styled_message` (only when editing) and `delete_message`: repeat the request up to 3 times on connection errors and timeouts. Sending a new message is not repeated, because a lost response would lead to a duplicate. If only the response to an edit was lost, the repeated edit raises `message is not modified`.
+#### 📦 Dependencies
+* `poetry.lock` refreshed: `pytelegrambotapi` 4.37.0 → 4.38.1, `certifi` 2026.7.22 → 2026.11.20, `urllib3` 2.8.0 → 2.8.1, `aiohttp` 3.14.4 → 3.14.5, dev `pytest` 9.2.0, `pylint` 4.2.1, `flake8` 7.5.0. Supersedes the open dependabot PRs (#89–#93).
+
+
 ## v3.0.7 - 2026-10-12
 ### What's Changed
 #### 🐛 Bug Fixes
