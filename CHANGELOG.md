@@ -3,6 +3,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/) and this project adheres to [Semantic Versioning](http://semver.org/).
 
 
+## v3.0.8 - 2026-12-30
+### What's Changed
+#### 🐛 Bug Fixes
+* `ExceptionHandler`: mask the bot token in the logs. Network errors contain the request URL, and the token is a part of it.
+* `send_styled_message` (only when editing) and `delete_message`: repeat the request up to 3 times on connection errors and timeouts. Sending a new message is not repeated, because a lost response would lead to a duplicate. If only the response to an edit was lost, the repeated edit raises `message is not modified`.
+
+
 ## v3.0.7 - 2026-10-12
 ### What's Changed
 #### 🐛 Bug Fixes
